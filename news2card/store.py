@@ -15,7 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .models import Article, BodyBlock, BodyImage
+from .models import Article, BodyBlock, BodyImage, NewsTimeLine
 
 DB_PATH = Path(__file__).resolve().parent.parent / "news2card_cache.db"
 
@@ -51,6 +51,8 @@ def _get(key: str) -> Optional[dict]:
 def article_to_dict(a: Article) -> dict:
     return asdict(a)
 
+def timeline_to_dict(timeline: NewsTimeLine) -> dict:
+    return asdict(timeline)
 
 def article_from_dict(d: dict) -> Article:
     blocks = []
@@ -63,6 +65,16 @@ def article_from_dict(d: dict) -> Article:
     d = {**d, "blocks": blocks}
     return Article(**d)
 
+def timeline_from_dict(d: dict) -> NewsTimeLine:
+    # blocks = []
+    # for b in d.get("blocks") or []:
+    #     img = b.get("image")
+    #     blocks.append(BodyBlock(
+    #         type=b["type"], text=b.get("text", ""),
+    #         image=BodyImage(**img) if img else None,
+    #     ))
+    # d = {**d, "blocks": blocks}
+    return NewsTimeLine(**d)
 
 class StageCache:
     """阶段产物缓存（键规则见模块 docstring）。"""
@@ -89,3 +101,10 @@ class StageCache:
 
     def save_render(self, key: str, files: List[str]) -> None:
         _put(f"render:{key}", {"files": files})
+        
+    def get_timeline(self, id: str) -> Dict:
+        d = _get(f"timeline:{id}")
+        return d if d else None
+    
+    def save_timeline(self, id: str, timeline : NewsTimeLine) -> None:
+        _put(f"timeline:{id}", timeline_to_dict(timeline))

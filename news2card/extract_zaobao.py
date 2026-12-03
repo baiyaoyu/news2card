@@ -221,8 +221,9 @@ def _is_body_photo(img: Tag) -> bool:
 
 def _is_real_image(src: str) -> bool:
     """新 CDN(cassette.sphdigital.com.sg/image/zaobao/...) 与旧 CDN 都接受；
-    排除 base64 占位与 /assets/ 图标。"""
-    return src.startswith("http") and ("image/zaobao" in src or "zbstatic" in src)
+    排除 base64 占位、/assets/ 图标与 /_astro/ 前端资产（含 pic-default 占位图）。"""
+    return (src.startswith("http") and ("image/zaobao" in src or "zbstatic" in src)
+            and "_astro" not in src)
 
 
 def _extract_hero(soup: BeautifulSoup, ld: dict, article_tag: Tag) -> Optional[BodyImage]:
@@ -232,7 +233,7 @@ def _extract_hero(soup: BeautifulSoup, ld: dict, article_tag: Tag) -> Optional[B
         url = img[0].get("url") or ""
     elif isinstance(img, dict):
         url = img.get("url") or ""
-    if url:
+    if url and _is_real_image(url):
         return BodyImage(url=url, caption="")
     for im in article_tag.find_all("img"):
         src = im.get("src") or ""

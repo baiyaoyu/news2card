@@ -1,7 +1,7 @@
 """标准化文章数据模型（抽取层与渲染层之间的唯一契约）。"""
 
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Dict
 
 
 @dataclass
@@ -48,3 +48,17 @@ class Article:
     @property
     def plain_paragraphs(self) -> List[str]:
         return [b.text for b in self.blocks if b.type == "paragraph"]
+
+@dataclass
+class NewsTimeLine:
+    generated_at: str
+    hours: int
+    source: str
+    limit: int
+    cover_mode: str
+    total: int
+    news: List[Dict]
+    timeline: List[Dict]
+    hotspot: Dict
+    source_counts: Dict
+    ai_summary: str

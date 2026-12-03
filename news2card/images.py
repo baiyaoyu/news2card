@@ -35,8 +35,9 @@ def _headers_for(url: str) -> dict:
 _DEFAULT_MIME = "image/jpeg"
 
 
-def download_image(url: str, timeout: int = 20, retries: int = 2) -> bytes:
-    """下载图片；对 403/429/5xx 做有限重试（图床 WAF 会偶发瞬时封禁）。"""
+def download_image(url: str, timeout: int = 20, retries: int = 3) -> bytes:
+    """下载图片；对 403/429/5xx 做有限重试（图床 WAF 会偶发瞬时封禁，
+    封禁窗口常长于单次退避，403/429 最多重试 3 次约 10 秒）。"""
     last_err = None
     for attempt in range(retries + 1):
         try:

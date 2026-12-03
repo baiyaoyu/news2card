@@ -51,6 +51,19 @@ _KEYWORDS = (
 _NOISE = ("记者", "摄影", "摄", "资料图", "图源", "编辑", "来源：", "图片来源",
           "点击", "阅读全文", "下载", "扫码", "关注", "订阅")
 
+# 提供者故障冷却：失败后一段时间内跳过该提供者（如 Gemini 在当前网络不可达时，
+# 避免每篇文章都先撞满超时再落到可用的 Kimi）
+_PROVIDER_COOLDOWN_SEC = 300
+_provider_down_until: dict = {}
+
+
+def _provider_ready(name: str) -> bool:
+    return time.time() >= _provider_down_until.get(name, 0)
+
+
+def _mark_provider_down(name: str) -> None:
+    _provider_down_until[name] = time.time() + _PROVIDER_COOLDOWN_SEC
+
 
 def _load_env() -> dict:
     cfg = {}
@@ -122,15 +135,15 @@ def _parse_lines(text: str) -> List[str]:
     return [ln for ln in lines if 8 <= len(ln) <= 80][:4] or None
 
 
-def _chat_summarize(url: str, key: Optional[str], model: str,
-                    proxy: Optional[str], article: Article,
-                    retries: int = 2, timeout: int = 90,
-                    temperature: Optional[float] = None) -> Optional[List[str]]:
+def _raw_chat(url: str, key: Optional[str], model: str, proxy: Optional[str],
+              prompt: str, retries: int = 2, timeout: tuple = (8, 90),
+              temperature: Optional[float] = None) -> Optional[str]:
+    """OpenAI 兼容聊天接口，返回原文；失败/无 key 返回 None。
+
+    timeout 为 (连接, 读取)：连接级失败（DNS/拒连/网络黑洞）立即放弃不重试——
+    这类错误重试无意义，只会把超时风险乘倍；只有 429/5xx 才退避重试。"""
     if not key:
         return None
-    body_text = "\n".join(article.plain_paragraphs[:10])[:3000]
-    prompt = _PROMPT.format(title=article.title, section=article.section or "新闻",
-                            lead=article.lead[:200], body=body_text)
     proxies = {"http": proxy, "https": proxy} if proxy else None
     payload = {"model": model,
                "messages": [{"role": "user", "content": prompt}],
@@ -148,21 +161,38 @@ def _chat_summarize(url: str, key: Optional[str], model: str,
                 json=payload,
                 proxies=proxies, timeout=timeout)
             if r.status_code == 200:
-                text = r.json()["choices"][0]["message"]["content"]
-                return _parse_lines(text)
+                return r.json()["choices"][0]["message"]["content"]
             if r.status_code in (429, 500, 502, 503) and attempt < retries:
                 time.sleep(2 * (attempt + 1))
                 continue
             return None
-        except Exception:
+        except (requests.ConnectionError, requests.ConnectTimeout):
+            return None          # 连接级失败：立即放弃，交由上层换提供者/兜底
+        except requests.Timeout:
             if attempt < retries:
                 time.sleep(2 * (attempt + 1))
                 continue
     return None
 
 
+def _chat_summarize(url: str, key: Optional[str], model: str,
+                    proxy: Optional[str], article: Article,
+                    retries: int = 2, timeout: int = 90,
+                    temperature: Optional[float] = None) -> Optional[List[str]]:
+    body_text = "\n".join(article.plain_paragraphs[:10])[:3000]
+    prompt = _PROMPT.format(title=article.title, section=article.section or "新闻",
+                            lead=article.lead[:200], body=body_text)
+    text = _raw_chat(url, key, model, proxy, prompt, retries, timeout, temperature)
+    return _parse_lines(text) if text else None
+
+
 def _cfg(key: str) -> str:
     return os.environ.get(key) or _load_env().get(key, "")
+
+
+def cfg(key: str) -> str:
+    """公开配置读取：os.environ 优先，其次 .env（供 server.py 读开关等）。"""
+    return _cfg(key)
 
 
 def gemini_summarize(article: Article) -> Optional[List[str]]:
@@ -185,6 +215,27 @@ _PROVIDERS = {
 }
 
 
+def chat_text(prompt: str, llm: str = "gemini") -> Optional[str]:
+    """自由提示词 → 原文。gemini 失败自动兜 kimi；llm="kimi" 只用 Kimi。
+    失败/无 key 返回 None。供服务端 LLM 场景（如时间线锐评）。"""
+    order = ["gemini", "kimi"] if llm == "gemini" else ["kimi"]
+    for name in order:
+        if not _provider_ready(name):
+            continue                           # 故障冷却中，直接换下一个
+        if name == "kimi":
+            text = _raw_chat(KIMI_URL, _cfg("KIMI_API_KEY"),
+                             _cfg("KIMI_MODEL") or DEFAULT_KIMI_MODEL,
+                             _cfg("SUMMARY_PROXY") or _cfg("HTTPS_PROXY"), prompt)
+        else:
+            text = _raw_chat(GEMINI_URL, _cfg("GEMINI_API_KEY"),
+                             _cfg("SUMMARY_MODEL") or DEFAULT_GEMINI_MODEL,
+                             _cfg("SUMMARY_PROXY") or _cfg("HTTPS_PROXY"), prompt)
+        if text:
+            return text
+        _mark_provider_down(name)
+    return None
+
+
 # ---------------------------------------------------------------- 级联入口
 
 def resolve(article: Article, mode: str = "auto",
@@ -200,10 +251,13 @@ def resolve(article: Article, mode: str = "auto",
     if mode == "ai":
         order = ["gemini", "kimi"] if llm == "gemini" else ["kimi"]
         for name in order:
+            if not _provider_ready(name):
+                continue                       # 故障冷却中，直接换下一个
             lines = _PROVIDERS[name](article)
             if lines:
                 label = "Gemini" if name == "gemini" else "Kimi"
                 return lines, label
+            _mark_provider_down(name)
 
     lines = extractive_summarize(article)
     if lines:
